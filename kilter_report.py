@@ -38,6 +38,10 @@ LEGACY_ROLE_CODES = {c: r for r, codes in enumerate([
 ]) for c in codes}
 ANGLES = list(range(0, 75, 5))
 TOP_N = 100
+# A setter needs at least this many rated boulder x angle entries to show up in "top rated
+# setters" - otherwise one lucky 5-star vote on a single boulder would top the list.
+MIN_RATED = 10
+TOP_RATED_N = 10  # shown on the page; the CSV holds every setter that clears MIN_RATED
 # Board order in the report's picker; any other board found in kilter.db is appended after these.
 PRODUCTS = ["Kilter Board Original", "Kilter Board Homewall", "JUUL", "Spire", "UP Board"]
 
@@ -101,6 +105,21 @@ def write_csv(path, header, counter):
         w.writerow(["rank", *header, "percent"])
         for i, (k, v) in enumerate(counter.most_common(), 1):
             w.writerow([i, k, v, f"{100 * v / total:.3f}"])
+
+
+def top_rated(rating_sum, rating_n, min_n=MIN_RATED):
+    """Every setter with >= min_n rated boulder x angle entries, by average rating desc."""
+    rows = [[setter, round(rating_sum[setter] / n, 3), n] for setter, n in rating_n.items() if n >= min_n]
+    rows.sort(key=lambda r: (-r[1], -r[2], r[0]))
+    return rows
+
+
+def write_rated_csv(path, rows):
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["rank", "setter", "avg_rating", "rated"])
+        for i, (setter, avg, n) in enumerate(rows, 1):
+            w.writerow([i, setter, avg, n])
 
 
 def slug(s):
@@ -193,10 +212,11 @@ def build_product(product, climbs_db, grades, role_of_code, product_holes, beta,
     by_grade_n, by_grade_asc = collections.Counter(), collections.Counter()
     by_angle_n, by_angle_asc = collections.Counter(), collections.Counter()
     matrix_n, matrix_asc = collections.Counter(), collections.Counter()
+    rating_sum, rating_n = collections.Counter(), collections.Counter()
     hold_ga = {}  # (grade, angle_idx) -> [role][hole] counts
     n_stats = total_asc = 0
-    for uuid, angle, grade, asc in climbs_db.execute(
-            'SELECT s.climbUuid, s.angle, s.currentDifficultyId, s.ascentCount '
+    for uuid, angle, grade, asc, quality in climbs_db.execute(
+            'SELECT s.climbUuid, s.angle, s.currentDifficultyId, s.ascentCount, s.qualityAverage '
             'FROM climb_stats s JOIN climbs c ON c.climbUuid = s.climbUuid '
             'WHERE c.productName = ?', (product,)):
         # Rows with no ascents are placeholders (grade 1, quality 1), not real gradings.
@@ -211,6 +231,9 @@ def build_product(product, climbs_db, grades, role_of_code, product_holes, beta,
         by_angle_asc[angle] += asc
         matrix_n[grade, angle] += 1
         matrix_asc[grade, angle] += asc
+        if quality:  # 0 means nobody has rated this boulder/angle yet
+            rating_sum[setter_of[uuid]] += quality
+            rating_n[setter_of[uuid]] += 1
         holds = holds_of.get(uuid)
         if holds:
             key = (grade, angle_idx[angle])
@@ -230,6 +253,8 @@ def build_product(product, climbs_db, grades, role_of_code, product_holes, beta,
     write_csv(os.path.join(out_dir, f"video-uploaders-{base}.csv"), ["user", "videos"], uploaders)
     write_csv(os.path.join(out_dir, f"name-words-{base}.csv"), ["word", "count"], words)
     write_csv(os.path.join(out_dir, f"name-emojis-{base}.csv"), ["emoji", "count"], emojis)
+    rated = top_rated(rating_sum, rating_n)
+    write_rated_csv(os.path.join(out_dir, f"top-rated-setters-{base}.csv"), rated)
 
     months = sorted(set(growth) | set(growth_listed))
     cum_all, cum_listed, a, l = [], [], 0, 0
@@ -246,8 +271,9 @@ def build_product(product, climbs_db, grades, role_of_code, product_holes, beta,
         "growth": {"months": months, "all": cum_all, "listed": cum_listed},
         "setters": ranked(setters),
         "settersByAscents": ranked(setter_asc),
+        "topRatedSetters": rated[:TOP_RATED_N],
         "uploaders": ranked(uploaders),
-        "words": ranked(words),
+        "words": ranked(words, 500),  # bigger sample than TOP_N so the min-letters filter has headroom
         "emojis": ranked(emojis, 50),
         "grades": [[g, grades.get(g, str(g))] for g in grade_ids],
         "byGrade": {"climbs": [by_grade_n[g] for g in grade_ids], "ascents": [by_grade_asc[g] for g in grade_ids]},
@@ -295,6 +321,7 @@ def main():
         "snapshot": datetime.date.fromtimestamp(os.path.getmtime(args.climbs)).isoformat(),
         "angles": ANGLES,
         "roles": ROLES,
+        "minRated": MIN_RATED,  # same threshold moon_report.py uses for its own boards
         "products": kilter_products + moon_products,
     }
 

@@ -162,14 +162,23 @@ footer { padding-bottom: 40px; color: var(--muted); font-size: 13px; }
     </section>
   </div>
 
-  <section class="card">
-    <h2>Top beta video uploaders</h2><p>Beta videos linked to boulders on this board.</p>
-    <div id="uploaders"></div>
-  </section>
+  <div class="grid2">
+    <section class="card">
+      <h2>Top beta video uploaders</h2><p>Beta videos linked to boulders on this board.</p>
+      <div id="uploaders"></div>
+    </section>
+    <section class="card">
+      <h2>Top rated setters</h2><p id="topRatedNote">Average community rating across every rated boulder × angle.</p>
+      <div id="topRated"></div>
+    </section>
+  </div>
 
   <div class="grid2">
     <section class="card">
-      <h2>Most common words in boulder names</h2><p>Lower-cased, emojis removed.</p>
+      <div class="card-head"><div><h2>Most common words in boulder names</h2>
+        <p>Lower-cased, emojis removed.</p></div>
+        <label class="sub">Min letters <input type="number" id="minWordLen" min="0" max="20" value="3" style="width:3.5em"></label>
+      </div>
       <div id="words"></div>
     </section>
     <section class="card">
@@ -247,7 +256,7 @@ const D = /*__DATA__*/null;
 
 const SVGNS = "http://www.w3.org/2000/svg";
 const RAMP_LIGHT = ["#cde2fb","#b7d3f6","#9ec5f4","#86b6ef","#6da7ec","#5598e7","#3987e5","#2a78d6","#256abf","#1c5cab","#184f95","#104281","#0d366b"];
-const state = { product: 0, pct: {}, matrixMetric: "climbs", role: 0, mode: "count", grade: "all", angle: "all", ids: false, img: true, matrix3d: false, board3d: false };
+const state = { product: 0, pct: {}, matrixMetric: "climbs", role: 0, mode: "count", grade: "all", angle: "all", ids: false, img: true, matrix3d: false, board3d: false, minWordLen: 3 };
 const PLOTLY_URL = "https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js";
 
 const nf = new Intl.NumberFormat();
@@ -420,6 +429,21 @@ function rankTable(el, ranked, label, valueName, csvHref) {
     el.appendChild(foot);
   };
   draw();
+}
+
+// ---------- top rated setters (average, not a sum-based ranking) ----------
+function topRatedTable(el, rows, csvHref) {
+  el.innerHTML = "";
+  if (!rows.length) { el.innerHTML = '<p class="sub">No setters with enough rated boulders yet.</p>'; return; }
+  const body = rows.map(([setter, avg, n], i) =>
+    `<tr><td>${i + 1}</td><td>${esc(setter)}</td><td class="n">${avg.toFixed(2)}</td><td class="n">${fmt(n)}</td></tr>`).join("");
+  el.innerHTML = `<table class="rank"><thead><tr><th>#</th><th>Setter</th><th class="n">Avg rating</th><th class="n">Rated</th></tr></thead><tbody>${body}</tbody></table>`;
+  const foot = document.createElement("p");
+  foot.className = "sub"; foot.style.marginTop = "8px";
+  const a = document.createElement("a");
+  a.href = csvHref; a.textContent = "Full list (CSV)";
+  foot.appendChild(a);
+  el.appendChild(foot);
 }
 
 // ---------- grade x angle ----------
@@ -713,8 +737,12 @@ function render() {
   ]);
   rankTable(document.getElementById("setters"), P.setters, "Setter", "Boulders", `setters-${P.slug}.csv`);
   rankTable(document.getElementById("setters-asc"), P.settersByAscents, "Setter", "Ascents", `setters-by-ascents-${P.slug}.csv`);
+  document.getElementById("topRatedNote").textContent =
+    `Average community rating across every rated boulder × angle, among setters with at least ${D.minRated} ratings.`;
+  topRatedTable(document.getElementById("topRated"), P.topRatedSetters, `top-rated-setters-${P.slug}.csv`);
   rankTable(document.getElementById("uploaders"), P.uploaders, "User", "Videos", `video-uploaders-${P.slug}.csv`);
-  rankTable(document.getElementById("words"), P.words, "Word", "Count", `name-words-${P.slug}.csv`);
+  const wordsFiltered = { ...P.words, rows: P.words.rows.filter(r => r[0].length >= state.minWordLen) };
+  rankTable(document.getElementById("words"), wordsFiltered, "Word", "Count", `name-words-${P.slug}.csv`);
   rankTable(document.getElementById("emojis"), P.emojis, "Emoji", "Count", `name-emojis-${P.slug}.csv`);
 
   const gl = P.grades.map(g => g[1]), al = D.angles.map(a => a + "°");
@@ -755,6 +783,7 @@ function init() {
   aSel.innerHTML = '<option value="all">All angles</option>' + D.angles.map((a, i) => `<option value="${i}">${a}°</option>`).join("");
   aSel.onchange = () => { state.angle = aSel.value; drawBoard(product()); };
   document.getElementById("bGrade").onchange = e => { state.grade = e.target.value; drawBoard(product()); };
+  document.getElementById("minWordLen").oninput = e => { state.minWordLen = Math.max(0, +e.target.value || 0); render(); };
   document.getElementById("bIds").onchange = e => { state.ids = e.target.checked; drawBoard(product()); };
   document.getElementById("bImg").onchange = e => { state.img = e.target.checked; drawBoard(product()); };
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", render);

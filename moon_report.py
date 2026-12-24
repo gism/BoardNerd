@@ -33,6 +33,10 @@ FONT_ORDER = [
 ]
 GRADE_INDEX = {g: i for i, g in enumerate(FONT_ORDER)}
 TOP_N = 100
+# A setter needs at least this many rated problem x angle entries to show up in "top rated
+# setters" - otherwise one lucky 5-star vote on a single problem would top the list.
+MIN_RATED = 10
+TOP_RATED_N = 10  # shown on the page; the CSV holds every setter that clears MIN_RATED
 # report_template.html's board chart (circle radii, blur, viewBox padding) is tuned for
 # Kilter's hole spacing (4 units between adjacent holes); scale Moon's 1-apart grid to match.
 GRID_SCALE = 4
@@ -100,6 +104,21 @@ def write_csv(path, header, counter):
 
 def slug(s):
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
+
+
+def top_rated(rating_sum, rating_n, min_n=MIN_RATED):
+    """Every setter with >= min_n rated problem x angle entries, by average rating desc."""
+    rows = [[setter, round(rating_sum[setter] / n, 3), n] for setter, n in rating_n.items() if n >= min_n]
+    rows.sort(key=lambda r: (-r[1], -r[2], r[0]))
+    return rows
+
+
+def write_rated_csv(path, rows):
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["rank", "setter", "avg_rating", "rated"])
+        for i, (setter, avg, n) in enumerate(rows, 1):
+            w.writerow([i, setter, avg, n])
 
 
 def col_index(letters):
@@ -188,10 +207,11 @@ def build_board(name, db, angles, out_dir):
     by_grade_n, by_grade_asc = collections.Counter(), collections.Counter()
     by_angle_n, by_angle_asc = collections.Counter(), collections.Counter()
     matrix_n, matrix_asc = collections.Counter(), collections.Counter()
+    rating_sum, rating_n = collections.Counter(), collections.Counter()
     hold_ga = {}  # (grade, angle_idx) -> [role][hole] counts
     n_configs = total_asc = 0
-    for pid, grade, config, repeats in db.execute(
-            'SELECT c."problemId", c.grade, c.configuration, c.repeats '
+    for pid, grade, config, repeats, rating in db.execute(
+            'SELECT c."problemId", c.grade, c.configuration, c.repeats, c."userRating" '
             'FROM problem_configurations c JOIN problems p ON p.id = c."problemId" '
             'WHERE p."boardName" = ?', (name,)):
         gi = GRADE_INDEX.get(grade)
@@ -209,6 +229,9 @@ def build_board(name, db, angles, out_dir):
         by_angle_asc[av] += repeats
         matrix_n[gi, av] += 1
         matrix_asc[gi, av] += repeats
+        if rating:  # 0 means nobody has rated this problem/angle yet
+            rating_sum[setter_of.get(pid, "(unknown)")] += rating
+            rating_n[setter_of.get(pid, "(unknown)")] += 1
         holds = holds_of.get(pid)
         if holds:
             key = (gi, ai)
@@ -228,6 +251,8 @@ def build_board(name, db, angles, out_dir):
     write_csv(os.path.join(out_dir, f"video-uploaders-{base}.csv"), ["user", "videos"], collections.Counter())
     write_csv(os.path.join(out_dir, f"name-words-{base}.csv"), ["word", "count"], words)
     write_csv(os.path.join(out_dir, f"name-emojis-{base}.csv"), ["emoji", "count"], emojis)
+    rated = top_rated(rating_sum, rating_n)
+    write_rated_csv(os.path.join(out_dir, f"top-rated-setters-{base}.csv"), rated)
 
     months = sorted(set(growth) | set(growth_active))
     cum_all, cum_active, a, l = [], [], 0, 0
@@ -244,8 +269,9 @@ def build_board(name, db, angles, out_dir):
         "growth": {"months": months, "all": cum_all, "listed": cum_active},
         "setters": ranked(setters),
         "settersByAscents": ranked(setter_asc),
+        "topRatedSetters": rated[:TOP_RATED_N],
         "uploaders": ranked(collections.Counter()),
-        "words": ranked(words),
+        "words": ranked(words, 500),  # bigger sample than TOP_N so the min-letters filter has headroom
         "emojis": ranked(emojis, 50),
         "grades": [[g, FONT_ORDER[g]] for g in grade_idx_present],
         "byGrade": {"climbs": [by_grade_n[g] for g in grade_idx_present],
